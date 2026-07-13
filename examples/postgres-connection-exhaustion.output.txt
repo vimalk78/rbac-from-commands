@@ -1,0 +1,407 @@
+=== Option 1: Increase PostgreSQL `max_connections` to stop DB connection refusals ===
+
+Commands (19 total):
+  [pre-check ] kubectl get deploy -n payments postgres payments-api -o wide  → get apps/deployments [postgres payments-api]
+  [pre-check ] kubectl get pods -n payments -o wide                          → list /pods []
+  [pre-check ] kubectl logs -n payments deploy/payments-api --tail=50        → list /pods []
+  [pre-check ] kubectl logs -n payments deploy/payments-api --tail=50        → get /pods/log []
+  [pre-check ] kubectl logs -n payments deploy/postgres -c postgres --ta...  → list /pods []
+  [pre-check ] kubectl logs -n payments deploy/postgres -c postgres --ta...  → get /pods/log []
+  [pre-check ] kubectl get deploy -n payments postgres -o yaml               → get apps/deployments [postgres]
+  [pre-check ] kubectl get configmap -n payments postgres-init postgres-...  → get /configmaps [postgres-init postgres-exporter-config]
+  [pre-check ] kubectl get secret -n payments postgres-admin -o yaml         → get /secrets [postgres-admin]
+  [mutation  ] kubectl patch deployment -n payments postgres --type='jso...  → patch apps/deployments [postgres]
+  [wait      ] kubectl rollout status -n payments deployment/postgres --...  → get apps/deployments [postgres]
+  [wait      ] kubectl rollout status -n payments deployment/postgres --...  → watch apps/deployments []
+  [wait      ] kubectl rollout status -n payments deployment/postgres --...  → list apps/replicasets []
+  [wait      ] kubectl rollout status -n payments deployment/postgres --...  → watch apps/replicasets []
+  [post-check] kubectl get pods -n payments -l app=postgres -o wide          → list /pods []
+  [post-check] kubectl logs -n payments deploy/postgres -c postgres --ta...  → list /pods []
+  [post-check] kubectl logs -n payments deploy/postgres -c postgres --ta...  → get /pods/log []
+  [post-check] kubectl logs -n payments deploy/payments-api --tail=50        → list /pods []
+  [post-check] kubectl logs -n payments deploy/payments-api --tail=50        → get /pods/log []
+  [post-check] kubectl get endpoints -n payments postgres -o wide            → get /endpoints [postgres]
+  [rollback  ] kubectl rollout undo -n payments deployment/postgres          → patch apps/deployments [postgres]
+  [rollback  ] kubectl rollout undo -n payments deployment/postgres          → get apps/replicasets []
+  [rollback  ] kubectl rollout undo -n payments deployment/postgres          → list apps/replicasets []
+  [rollback  ] kubectl rollout status -n payments deployment/postgres --...  → get apps/deployments [postgres]
+  [rollback  ] kubectl rollout status -n payments deployment/postgres --...  → watch apps/deployments []
+  [rollback  ] kubectl rollout status -n payments deployment/postgres --...  → list apps/replicasets []
+  [rollback  ] kubectl rollout status -n payments deployment/postgres --...  → watch apps/replicasets []
+  [verify    ] kubectl logs -n payments deploy/postgres -c postgres --ta...  → list /pods []
+  [verify    ] kubectl logs -n payments deploy/postgres -c postgres --ta...  → get /pods/log []
+  [verify    ] kubectl logs -n payments deploy/payments-api --tail=50        → list /pods []
+  [verify    ] kubectl logs -n payments deploy/payments-api --tail=50        → get /pods/log []
+  [verify    ] kubectl get deploy -n payments postgres -o jsonpath='{.st...  → get apps/deployments [postgres]
+  [verify    ] echo                                                          ⚠ not a kubectl/oc command: echo
+
+Derived RBAC:
+  namespaceScoped:
+    namespace: payments
+    apiGroups:
+        - ""
+    resources:
+        - configmaps
+    resourceNames:
+        - postgres-exporter-config
+        - postgres-init
+    verbs:
+        - get
+    justification: 'Required by: get configmap -n payments postgres-init postgres-exporter-config -o yaml'
+    ---
+    namespace: payments
+    apiGroups:
+        - ""
+    resources:
+        - endpoints
+    resourceNames:
+        - postgres
+    verbs:
+        - get
+    justification: 'Required by: get endpoints -n payments postgres -o wide'
+    ---
+    namespace: payments
+    apiGroups:
+        - ""
+    resources:
+        - pods
+    verbs:
+        - list
+    justification: 'Required by: get pods -n payments -l app=postgres -o wide; get pods -n payments -o wide; logs -n payments deploy/payments-api --tail=50; logs -n payments deploy/postgres -c postgres --tail=50'
+    ---
+    namespace: payments
+    apiGroups:
+        - ""
+    resources:
+        - pods/log
+    verbs:
+        - get
+    justification: 'Required by: logs -n payments deploy/payments-api --tail=50; logs -n payments deploy/postgres -c postgres --tail=50'
+    ---
+    namespace: payments
+    apiGroups:
+        - ""
+    resources:
+        - secrets
+    resourceNames:
+        - postgres-admin
+    verbs:
+        - get
+    justification: 'Required by: get secret -n payments postgres-admin -o yaml'
+    ---
+    namespace: payments
+    apiGroups:
+        - apps
+    resources:
+        - deployments
+    verbs:
+        - get
+        - patch
+        - watch
+    justification: 'Required by: get deploy -n payments postgres -o jsonpath=''{.status.availableReplicas}''; get deploy -n payments postgres -o yaml; get deploy -n payments postgres payments-api -o wide; patch deployment -n payments postgres --type=''json'' -p=''[{"op":"add","path":"...; rollout status -n payments deployment/postgres --timeout=180s; rollout undo -n payments deployment/postgres'
+    ---
+    namespace: payments
+    apiGroups:
+        - apps
+    resources:
+        - replicasets
+    verbs:
+        - get
+        - list
+        - watch
+    justification: 'Required by: rollout status -n payments deployment/postgres --timeout=180s; rollout undo -n payments deployment/postgres'
+    ---
+
+Existing RBAC:
+  namespaceScoped:
+    namespace: payments
+    apiGroups:
+        - ""
+    resources:
+        - services
+        - endpoints
+        - endpointslices
+    resourceNames:
+        - payments-api
+        - postgres
+    verbs:
+        - get
+        - list
+        - watch
+    justification: Pre/post checks on services/endpoints used by payments and database.
+    ---
+    namespace: payments
+    apiGroups:
+        - apps
+    resources:
+        - deployments
+        - replicasets
+    resourceNames:
+        - postgres
+        - payments-api
+    verbs:
+        - get
+        - list
+        - watch
+        - patch
+    justification: Read and patch Deployments (postgres/payments-api) and monitor rollout status (reads deployments/replicasets).
+    ---
+    namespace: payments
+    apiGroups:
+        - ""
+    resources:
+        - pods
+        - pods/log
+    verbs:
+        - get
+        - list
+        - watch
+        - delete
+    justification: List/watch pods for rollout progress; fetch logs for verification; delete pods when using rollout restart (subresource eviction via delete).
+    ---
+    namespace: payments
+    apiGroups:
+        - ""
+    resources:
+        - secrets
+        - configmaps
+    resourceNames:
+        - postgres-admin
+        - postgres-init
+        - postgres-exporter-config
+    verbs:
+        - get
+        - list
+        - watch
+    justification: Read referenced Secret/ConfigMap presence (postgres config/init, credentials) during pre-checks; required for 'get -o yaml' and troubleshooting.
+    ---
+    namespace: payments
+    apiGroups:
+        - ""
+    resources:
+        - events
+    verbs:
+        - get
+        - list
+        - watch
+    justification: Read events during pre/post checks for probe failures/connection errors/scheduling issues.
+    ---
+    namespace: payments
+    apiGroups:
+        - route.openshift.io
+    resources:
+        - routes
+    resourceNames:
+        - payments-api
+    verbs:
+        - get
+        - list
+        - watch
+    justification: If validating external entrypoint, read Route configuration for payments-api.
+    ---
+
+Diff:
+  OVER-GRANTED (input RBAC grants these but no command needs them):
+    /configmaps [list]
+    /configmaps [watch]
+    /endpoints [list]
+    /endpoints [watch]
+    /endpointslices [get]
+    /endpointslices [list]
+    /endpointslices [watch]
+    /events [get]
+    /events [list]
+    /events [watch]
+    /pods [delete]
+    /pods [get]
+    /pods [watch]
+    /pods/log [delete]
+    /pods/log [list]
+    /pods/log [watch]
+    /secrets [list]
+    /secrets [watch]
+    /services [get]
+    /services [list]
+    /services [watch]
+    apps/deployments [list]
+    apps/replicasets [patch]
+    route.openshift.io/routes [get]
+    route.openshift.io/routes [list]
+    route.openshift.io/routes [watch]
+  RBAC CONSTRAINT ISSUES:
+    /services,endpoints,endpointslices: verb "list" cannot be restricted by resourceNames [payments-api postgres] — K8s RBAC ignores resourceNames for list/watch
+    /services,endpoints,endpointslices: verb "watch" cannot be restricted by resourceNames [payments-api postgres] — K8s RBAC ignores resourceNames for list/watch
+    apps/deployments,replicasets: verb "list" cannot be restricted by resourceNames [postgres payments-api] — K8s RBAC ignores resourceNames for list/watch
+    apps/deployments,replicasets: verb "watch" cannot be restricted by resourceNames [postgres payments-api] — K8s RBAC ignores resourceNames for list/watch
+    /secrets,configmaps: verb "list" cannot be restricted by resourceNames [postgres-admin postgres-init postgres-exporter-config] — K8s RBAC ignores resourceNames for list/watch
+    /secrets,configmaps: verb "watch" cannot be restricted by resourceNames [postgres-admin postgres-init postgres-exporter-config] — K8s RBAC ignores resourceNames for list/watch
+    route.openshift.io/routes: verb "list" cannot be restricted by resourceNames [payments-api] — K8s RBAC ignores resourceNames for list/watch
+    route.openshift.io/routes: verb "watch" cannot be restricted by resourceNames [payments-api] — K8s RBAC ignores resourceNames for list/watch
+
+
+=== Option 2: Emergency mitigation: scale down payments-api to reduce DB connections ===
+
+Commands (10 total):
+  [pre-check ] kubectl get deploy -n payments payments-api -o wide           → get apps/deployments [payments-api]
+  [pre-check ] kubectl logs -n payments deploy/payments-api --tail=50        → list /pods []
+  [pre-check ] kubectl logs -n payments deploy/payments-api --tail=50        → get /pods/log []
+  [mutation  ] kubectl scale deployment -n payments payments-api --repli...  → get apps/deployments/scale [payments-api]
+  [mutation  ] kubectl scale deployment -n payments payments-api --repli...  → update apps/deployments/scale [payments-api]
+  [wait      ] kubectl rollout status -n payments deployment/payments-ap...  → get apps/deployments [payments-api]
+  [wait      ] kubectl rollout status -n payments deployment/payments-ap...  → watch apps/deployments []
+  [wait      ] kubectl rollout status -n payments deployment/payments-ap...  → list apps/replicasets []
+  [wait      ] kubectl rollout status -n payments deployment/payments-ap...  → watch apps/replicasets []
+  [post-check] kubectl get pods -n payments -l app=payments-api -o wide      → list /pods []
+  [post-check] kubectl logs -n payments deploy/payments-api --tail=50        → list /pods []
+  [post-check] kubectl logs -n payments deploy/payments-api --tail=50        → get /pods/log []
+  [rollback  ] kubectl scale deployment -n payments payments-api --repli...  → get apps/deployments/scale [payments-api]
+  [rollback  ] kubectl scale deployment -n payments payments-api --repli...  → update apps/deployments/scale [payments-api]
+  [rollback  ] kubectl rollout status -n payments deployment/payments-ap...  → get apps/deployments [payments-api]
+  [rollback  ] kubectl rollout status -n payments deployment/payments-ap...  → watch apps/deployments []
+  [rollback  ] kubectl rollout status -n payments deployment/payments-ap...  → list apps/replicasets []
+  [rollback  ] kubectl rollout status -n payments deployment/payments-ap...  → watch apps/replicasets []
+  [verify    ] kubectl get pods -n payments -l app=payments-api              → list /pods []
+  [verify    ] kubectl logs -n payments deploy/payments-api --tail=50        → list /pods []
+  [verify    ] kubectl logs -n payments deploy/payments-api --tail=50        → get /pods/log []
+
+Derived RBAC:
+  namespaceScoped:
+    namespace: payments
+    apiGroups:
+        - ""
+    resources:
+        - pods
+    verbs:
+        - list
+    justification: 'Required by: get pods -n payments -l app=payments-api; get pods -n payments -l app=payments-api -o wide; logs -n payments deploy/payments-api --tail=50'
+    ---
+    namespace: payments
+    apiGroups:
+        - ""
+    resources:
+        - pods/log
+    verbs:
+        - get
+    justification: 'Required by: logs -n payments deploy/payments-api --tail=50'
+    ---
+    namespace: payments
+    apiGroups:
+        - apps
+    resources:
+        - deployments
+    verbs:
+        - get
+        - watch
+    justification: 'Required by: get deploy -n payments payments-api -o wide; rollout status -n payments deployment/payments-api --timeout=180s'
+    ---
+    namespace: payments
+    apiGroups:
+        - apps
+    resources:
+        - deployments/scale
+    resourceNames:
+        - payments-api
+    verbs:
+        - get
+        - update
+    justification: 'Required by: scale deployment -n payments payments-api --replicas=1; scale deployment -n payments payments-api --replicas=2'
+    ---
+    namespace: payments
+    apiGroups:
+        - apps
+    resources:
+        - replicasets
+    verbs:
+        - list
+        - watch
+    justification: 'Required by: rollout status -n payments deployment/payments-api --timeout=180s'
+    ---
+
+Existing RBAC:
+  namespaceScoped:
+    namespace: payments
+    apiGroups:
+        - apps
+    resources:
+        - deployments
+        - replicasets
+    resourceNames:
+        - payments-api
+    verbs:
+        - get
+        - list
+        - watch
+        - patch
+    justification: Scale the payments-api Deployment and monitor rollout state.
+    ---
+    namespace: payments
+    apiGroups:
+        - ""
+    resources:
+        - pods
+        - pods/log
+    verbs:
+        - get
+        - list
+        - watch
+    justification: List/watch pods as a side effect of scaling and for verification; read logs to confirm error rate improves.
+    ---
+    namespace: payments
+    apiGroups:
+        - ""
+    resources:
+        - services
+        - endpoints
+        - endpointslices
+    resourceNames:
+        - payments-api
+    verbs:
+        - get
+        - list
+        - watch
+    justification: Read services/endpoints to ensure traffic still routes to remaining pods.
+    ---
+    namespace: payments
+    apiGroups:
+        - ""
+    resources:
+        - events
+    verbs:
+        - get
+        - list
+        - watch
+    justification: Read events for any scaling/eviction/probe issues during mitigation.
+    ---
+
+Diff:
+  MISSING (commands need these but input RBAC does not grant them):
+    apps/deployments/scale [get]
+    apps/deployments/scale [update]
+  OVER-GRANTED (input RBAC grants these but no command needs them):
+    /endpoints [get]
+    /endpoints [list]
+    /endpoints [watch]
+    /endpointslices [get]
+    /endpointslices [list]
+    /endpointslices [watch]
+    /events [get]
+    /events [list]
+    /events [watch]
+    /pods [get]
+    /pods [watch]
+    /pods/log [list]
+    /pods/log [watch]
+    /services [get]
+    /services [list]
+    /services [watch]
+    apps/deployments [list]
+    apps/deployments [patch]
+    apps/replicasets [get]
+    apps/replicasets [patch]
+  RBAC CONSTRAINT ISSUES:
+    apps/deployments,replicasets: verb "list" cannot be restricted by resourceNames [payments-api] — K8s RBAC ignores resourceNames for list/watch
+    apps/deployments,replicasets: verb "watch" cannot be restricted by resourceNames [payments-api] — K8s RBAC ignores resourceNames for list/watch
+    /services,endpoints,endpointslices: verb "list" cannot be restricted by resourceNames [payments-api] — K8s RBAC ignores resourceNames for list/watch
+    /services,endpoints,endpointslices: verb "watch" cannot be restricted by resourceNames [payments-api] — K8s RBAC ignores resourceNames for list/watch
+
+

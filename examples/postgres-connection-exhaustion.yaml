@@ -1,0 +1,323 @@
+options:
+- diagnosis:
+    confidence: High
+    rootCause: '`payments-api` returns 503 for every request because PostgreSQL is
+      rejecting new connections: `FATAL: remaining connection slots are reserved for
+      roles with the SUPERUSER attribute` (connection exhaustion).'
+    summary: "### What\u2019s failing\n- Alert reports **100% payment error rate**.\n\
+      - `payments-api` pod is **Running/Ready**, and the `payments-api` Service has\
+      \ endpoints, so traffic is reaching the app.\n\n### Evidence (causality chain)\n\
+      1. `payments-api` logs show each payment attempt fails with Postgres connection\
+      \ errors and returns **HTTP 503**:\n   - `connection to server at \"postgres\"\
+      \ ... failed: FATAL: remaining connection slots are reserved for roles with\
+      \ the SUPERUSER attribute`\n2. `postgres` pod is **Running**, but its logs repeat\
+      \ the same **FATAL** message, indicating it has hit `max_connections` and is\
+      \ refusing new client connections.\n3. Contributing noise but not the direct\
+      \ cause of this alert:\n   - `reconciliation-service` is in **CrashLoopBackOff**\
+      \ due to **misconfigured probes** (container listens on 8080, probes hit 8443\
+      \ and get 400). This likely adds extra load/connection churn but the primary,\
+      \ direct cause of payment failures is Postgres refusing connections.\n\n###\
+      \ Likely underlying reason\n- The Postgres Deployment has **no resource limits/requests**\
+      \ (BestEffort) and no explicit tuning for `max_connections`; connection pool\
+      \ leaks or high churn can exhaust connections quickly.\n- Immediate incident\
+      \ mitigation should focus on reducing connection usage and/or increasing Postgres\
+      \ connection capacity."
+  rbac:
+    clusterScoped: []
+    namespaceScoped:
+    - apiGroups:
+      - ''
+      justification: Pre/post checks on services/endpoints used by payments and database.
+      namespace: payments
+      resourceNames:
+      - payments-api
+      - postgres
+      resources:
+      - services
+      - endpoints
+      - endpointslices
+      verbs:
+      - get
+      - list
+      - watch
+    - apiGroups:
+      - apps
+      justification: Read and patch Deployments (postgres/payments-api) and monitor
+        rollout status (reads deployments/replicasets).
+      namespace: payments
+      resourceNames:
+      - postgres
+      - payments-api
+      resources:
+      - deployments
+      - replicasets
+      verbs:
+      - get
+      - list
+      - watch
+      - patch
+    - apiGroups:
+      - ''
+      justification: List/watch pods for rollout progress; fetch logs for verification;
+        delete pods when using rollout restart (subresource eviction via delete).
+      namespace: payments
+      resourceNames: []
+      resources:
+      - pods
+      - pods/log
+      verbs:
+      - get
+      - list
+      - watch
+      - delete
+    - apiGroups:
+      - ''
+      justification: Read referenced Secret/ConfigMap presence (postgres config/init,
+        credentials) during pre-checks; required for 'get -o yaml' and troubleshooting.
+      namespace: payments
+      resourceNames:
+      - postgres-admin
+      - postgres-init
+      - postgres-exporter-config
+      resources:
+      - secrets
+      - configmaps
+      verbs:
+      - get
+      - list
+      - watch
+    - apiGroups:
+      - ''
+      justification: Read events during pre/post checks for probe failures/connection
+        errors/scheduling issues.
+      namespace: payments
+      resourceNames: []
+      resources:
+      - events
+      verbs:
+      - get
+      - list
+      - watch
+    - apiGroups:
+      - route.openshift.io
+      justification: If validating external entrypoint, read Route configuration for
+        payments-api.
+      namespace: payments
+      resourceNames:
+      - payments-api
+      resources:
+      - routes
+      verbs:
+      - get
+      - list
+      - watch
+  remediationPlan:
+    actions:
+    - command: kubectl get deploy -n payments postgres payments-api -o wide
+      description: 'Pre-check: confirm current replica counts and readiness.'
+      type: pre-check
+    - command: kubectl get pods -n payments -o wide
+      description: 'Pre-check: confirm which pods are running/crashing and where.'
+      type: pre-check
+    - command: kubectl logs -n payments deploy/payments-api --tail=50
+      description: 'Pre-check: confirm current error is Postgres connection exhaustion.'
+      type: pre-check
+    - command: kubectl logs -n payments deploy/postgres -c postgres --tail=50
+      description: 'Pre-check: confirm Postgres is emitting ''remaining connection
+        slots'' FATALs.'
+      type: pre-check
+    - command: kubectl get deploy -n payments postgres -o yaml
+      description: 'Pre-check: capture current postgres Deployment spec (env, volumes,
+        resources) before any mutation.'
+      type: pre-check
+    - command: kubectl get configmap -n payments postgres-init postgres-exporter-config
+        -o yaml
+      description: 'Pre-check: capture relevant postgres config/init inputs.'
+      type: pre-check
+    - command: kubectl get secret -n payments postgres-admin -o yaml
+      description: 'Pre-check: confirm secret exists (do not copy values elsewhere).'
+      type: pre-check
+    - command: kubectl patch deployment -n payments postgres --type='json' -p='[{"op":"add","path":"/spec/template/spec/containers/0/args","value":["-c","max_connections=200","-c","superuser_reserved_connections=5"]}]'
+      description: 'Mutation: increase Postgres max connections (adds args to the
+        postgres container). If `args` already exists, use a replace patch instead.'
+      type: mutation
+    - command: kubectl rollout status -n payments deployment/postgres --timeout=180s
+      description: 'Wait: ensure postgres rollout completes.'
+      type: wait
+    - command: kubectl get pods -n payments -l app=postgres -o wide
+      description: 'Post-check: verify new postgres pod is Running/Ready.'
+      type: post-check
+    - command: kubectl logs -n payments deploy/postgres -c postgres --tail=50
+      description: 'Post-check: confirm FATAL connection-slot messages subside.'
+      type: post-check
+    - command: kubectl logs -n payments deploy/payments-api --tail=50
+      description: 'Post-check: confirm payments-api is no longer failing DB connections
+        and responses are not 503.'
+      type: post-check
+    - command: kubectl get endpoints -n payments postgres -o wide
+      description: 'Post-check: confirm postgres service endpoints are present.'
+      type: post-check
+    description: 'Increase PostgreSQL connection capacity by raising `max_connections`
+      (and keeping some reserved for superuser) via Deployment args, then roll the
+      Deployment and verify that `payments-api` stops returning 503s due to DB connection
+      exhaustion.
+
+
+      Notes:
+
+      - This is an incident-mitigation step. Long-term fixes typically include adding/using
+      a connection pooler (PgBouncer), fixing connection leaks, and setting resource
+      requests/limits.
+
+      - The JSON patch assumes `.spec.template.spec.containers[0]` is the `postgres`
+      container and that `args` is currently absent. If `args` already exists, patch
+      must be adjusted to `replace` instead of `add`.
+
+      '
+    estimatedImpact: "Postgres pod restart/rollout; brief DB downtime during restart\
+      \ (~10\u201360s). Payments may error during the rollout but should recover after."
+    reversible: Reversible
+    risk: Medium
+    rollbackPlan:
+      command: kubectl rollout undo -n payments deployment/postgres && kubectl rollout
+        status -n payments deployment/postgres --timeout=180s
+      description: Roll back to the previous postgres Deployment revision if the new
+        args cause startup failure or other regressions.
+  summary: 'Primary fix: raise Postgres connection limits to stop DB connection refusals
+    causing 503s in payments-api.'
+  title: Increase PostgreSQL `max_connections` to stop DB connection refusals
+  verification:
+    description: Confirm Postgres stops rejecting connections and payments-api stops
+      returning 503.
+    steps:
+    - command: kubectl logs -n payments deploy/postgres -c postgres --tail=50
+      expected: 'No repeating `FATAL: remaining connection slots...` messages.'
+      name: postgres-no-connection-slot-fatals
+      type: command
+    - command: kubectl logs -n payments deploy/payments-api --tail=50
+      expected: No Postgres connection failure messages; requests succeed (no 503).
+      name: payments-api-success
+      type: command
+    - command: kubectl get deploy -n payments postgres -o jsonpath='{.status.availableReplicas}'
+        && echo
+      expected: Outputs `1` (available replicas).
+      name: postgres-available
+      type: command
+- diagnosis:
+    confidence: Medium
+    rootCause: PostgreSQL connection exhaustion persists because the application is
+      opening too many DB connections; mitigate by reducing concurrency via scaling
+      down `payments-api` temporarily.
+    summary: '### Rationale
+
+      The direct cause of 503s is Postgres rejecting connections due to exhausted
+      slots. If increasing `max_connections` is risky (memory impact) or slow to approve,
+      an emergency mitigation is to reduce the number of concurrent app instances/connections
+      by scaling down the payment workload.
+
+
+      This may reduce throughput, but should restore partial functionality instead
+      of 100% failure.'
+  rbac:
+    clusterScoped: []
+    namespaceScoped:
+    - apiGroups:
+      - apps
+      justification: Scale the payments-api Deployment and monitor rollout state.
+      namespace: payments
+      resourceNames:
+      - payments-api
+      resources:
+      - deployments
+      - replicasets
+      verbs:
+      - get
+      - list
+      - watch
+      - patch
+    - apiGroups:
+      - ''
+      justification: List/watch pods as a side effect of scaling and for verification;
+        read logs to confirm error rate improves.
+      namespace: payments
+      resourceNames: []
+      resources:
+      - pods
+      - pods/log
+      verbs:
+      - get
+      - list
+      - watch
+    - apiGroups:
+      - ''
+      justification: Read services/endpoints to ensure traffic still routes to remaining
+        pods.
+      namespace: payments
+      resourceNames:
+      - payments-api
+      resources:
+      - services
+      - endpoints
+      - endpointslices
+      verbs:
+      - get
+      - list
+      - watch
+    - apiGroups:
+      - ''
+      justification: Read events for any scaling/eviction/probe issues during mitigation.
+      namespace: payments
+      resourceNames: []
+      resources:
+      - events
+      verbs:
+      - get
+      - list
+      - watch
+  remediationPlan:
+    actions:
+    - command: kubectl get deploy -n payments payments-api -o wide
+      description: 'Pre-check: capture current replica count.'
+      type: pre-check
+    - command: kubectl logs -n payments deploy/payments-api --tail=50
+      description: 'Pre-check: confirm DB connection refusal errors are present.'
+      type: pre-check
+    - command: kubectl scale deployment -n payments payments-api --replicas=1
+      description: 'Mutation: ensure payments-api is at a single replica (or reduce
+        further if currently higher).'
+      type: mutation
+    - command: kubectl rollout status -n payments deployment/payments-api --timeout=180s
+      description: 'Wait: ensure scale action settles and pods are Ready.'
+      type: wait
+    - command: kubectl get pods -n payments -l app=payments-api -o wide
+      description: 'Post-check: verify expected pod count and readiness.'
+      type: post-check
+    - command: kubectl logs -n payments deploy/payments-api --tail=50
+      description: 'Post-check: confirm fewer/no Postgres connection refusal errors
+        and improved response codes.'
+      type: post-check
+    description: 'Emergency mitigation: reduce `payments-api` concurrency by scaling
+      down to lower DB connection pressure. Use only if you need a quick, low-risk
+      lever while planning the proper DB-side or pooler fix.'
+    estimatedImpact: No downtime expected if at least one pod stays Ready; reduced
+      throughput and potential increased latency.
+    reversible: Reversible
+    risk: Low
+    rollbackPlan:
+      command: kubectl scale deployment -n payments payments-api --replicas=2 && kubectl
+        rollout status -n payments deployment/payments-api --timeout=180s
+      description: Scale back up after DB capacity/connection management is fixed.
+  summary: Mitigate connection exhaustion by reducing app-side concurrency temporarily.
+  title: 'Emergency mitigation: scale down payments-api to reduce DB connections'
+  verification:
+    description: Confirm payments-api logs stop showing DB connection slot errors
+      and pods remain Ready.
+    steps:
+    - command: kubectl get pods -n payments -l app=payments-api
+      expected: At least 1 pod Running/Ready.
+      name: payments-api-ready
+      type: command
+    - command: kubectl logs -n payments deploy/payments-api --tail=50
+      expected: Significant reduction/absence of `remaining connection slots` errors.
+      name: errors-reduced
+      type: command
